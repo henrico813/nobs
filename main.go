@@ -21,7 +21,7 @@ func usage() string {
   nobs tls insecure [on|off]
   nobs health
   nobs sync-status
-  nobs sync-now
+  nobs sync-now [--allow-empty PATH]...
   nobs find REF [--json]
   nobs search QUERY
   nobs rg QUERY
@@ -89,7 +89,11 @@ func runMain(args []string) int {
 		}
 		return printJSON(resp)
 	case "sync-now":
-		resp, err := brokerJSONCall[struct{}, syncStatusResponse]("sync-now", struct{}{})
+		req, err := parseSyncNowCLI(args[1:])
+		if err != nil {
+			return printCLIError(err)
+		}
+		resp, err := brokerJSONCall[syncNowRequest, syncStatusResponse]("sync-now", req)
 		if err != nil {
 			return printCLIError(err)
 		}

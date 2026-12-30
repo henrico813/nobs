@@ -19,7 +19,7 @@ import (
 var vaultMu sync.RWMutex
 
 func brokerWriteTimeout() time.Duration {
-	return 3 * time.Minute
+	return 4 * time.Minute
 }
 
 func brokerListenAddress() string {
@@ -352,11 +352,12 @@ func handleSyncNowHTTP(w http.ResponseWriter, r *http.Request) {
 		writeBrokerError(w, newNOBSError(NOBSErrInvalidArgs, "method must be POST"))
 		return
 	}
-	if _, err := decodeBrokerJSON[struct{}](r.Body); err != nil {
+	req, err := decodeBrokerJSON[syncNowRequest](r.Body)
+	if err != nil {
 		writeBrokerError(w, err)
 		return
 	}
-	resp, err := syncNow()
+	resp, err := syncNow(req.AllowEmpty)
 	if err != nil {
 		writeBrokerError(w, err)
 		return
@@ -446,14 +447,14 @@ func brokerCommandTimeout(command string) time.Duration {
 		// syncRequestTimeout plus obWaitDelay. Waiting longer lets the CLI show
 		// the broker's timeout error instead of its own, unless the sync first
 		// waited a long time for the lock.
-		return 3 * time.Minute
+		return 4 * time.Minute
 	case "apply-patch":
 		return 30 * time.Second
 	case "find", "search", "rg", "read", "today", "daily":
 		// Reads wait behind a running sync-now, which lasts up to
 		// syncRequestTimeout plus obWaitDelay, and may then scan a large vault.
 		// A queued sync-now or edit ahead of them adds to that wait.
-		return 150 * time.Second
+		return 210 * time.Second
 	default:
 		return 15 * time.Second
 	}

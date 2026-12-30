@@ -26,13 +26,13 @@ func TestSyncCLIOutcomes(t *testing.T) {
 		{
 			name:    "sync not configured",
 			script:  "#!/bin/sh\nif [ \"$1\" = sync-status ]; then echo \"No sync configuration found for /vault\" >&2; exit 3; fi\nexit 0\n",
-			call:    syncNow,
+			call:    func() (syncStatusResponse, error) { return syncNow(nil) },
 			wantErr: true,
 		},
 		{
 			name:       "sync ok",
 			script:     "#!/bin/sh\ncase \"$1\" in\n  sync-status) echo linked; exit 0 ;;\n  sync) echo sync ok; exit 0 ;;\nesac\nexit 1\n",
-			call:       syncNow,
+			call:       func() (syncStatusResponse, error) { return syncNow(nil) },
 			configured: true,
 			status:     "ok",
 		},
@@ -45,7 +45,7 @@ func TestSyncCLIOutcomes(t *testing.T) {
 		{
 			name:    "sync hard failure",
 			script:  "#!/bin/sh\necho boom >&2\nexit 1\n",
-			call:    syncNow,
+			call:    func() (syncStatusResponse, error) { return syncNow(nil) },
 			wantErr: true,
 		},
 	}

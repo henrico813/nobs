@@ -26,6 +26,10 @@ type patchRequest struct {
 	Patch string `json:"patch"`
 }
 
+type syncNowRequest struct {
+	AllowEmpty []string `json:"allow_empty,omitempty"`
+}
+
 type noteMoveRequest struct {
 	Source      string `json:"source"`
 	Destination string `json:"destination"`
@@ -57,6 +61,20 @@ func parseFindCLI(args []string) (findRequest, error) {
 		return findRequest{}, newNOBSError(NOBSErrInvalidArgs, "find requires exactly one reference")
 	}
 	return findRequest{Ref: refs[0]}, nil
+}
+
+// Reads repeated --allow-empty PATH flags, each a note emptied on purpose.
+func parseSyncNowCLI(args []string) (syncNowRequest, error) {
+	var req syncNowRequest
+	for i := 0; i < len(args); i++ {
+		hasPath := i+1 < len(args)
+		if args[i] != "--allow-empty" || !hasPath {
+			return syncNowRequest{}, newNOBSError(NOBSErrInvalidArgs, "usage: nobs sync-now [--allow-empty PATH]...")
+		}
+		i++
+		req.AllowEmpty = append(req.AllowEmpty, args[i])
+	}
+	return req, nil
 }
 
 func parsePathCLI(command string, args []string) (notePathRequest, error) {

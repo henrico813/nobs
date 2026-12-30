@@ -389,3 +389,33 @@ func TestReadRejectsFullPathOutsideVault(t *testing.T) {
 		t.Fatalf("error = %v, want invalid path", err)
 	}
 }
+
+// A note on a network share was left empty when an in-place write stalled.
+// A write that fails must leave the note's old text in place.
+func TestHandleWriteKeepsTextOnFailure(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	note := filepath.Join(root, "Inbox", "plan.md")
+	if err := os.MkdirAll(filepath.Dir(note), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(note, []byte("old text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A folder nobs cannot add files to makes the write fail.
+	if err := os.Chmod(filepath.Dir(note), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(note), 0o755) })
+
+	for _, appendMode := range []bool{false, true} {
+		_, err := handleWrite(noteWriteRequest{Path: "Inbox/plan.md", Body: "new"}, appendMode)
+
+		if err == nil {
+			t.Fatalf("append=%v: expected error", appendMode)
+		}
+		if got, _ := os.ReadFile(note); string(got) != "old text" {
+			t.Fatalf("append=%v: note = %q, want old text", appendMode, got)
+		}
+	}
+}
