@@ -277,3 +277,45 @@ func captureStdout(t *testing.T, run func() int) (int, string) {
 	w.Close()
 	return code, <-output
 }
+
+// A find must answer from the index when its note still exists, since walking
+// a network vault for every find made each one take seconds.
+func TestFindAnswersFromIndexWithoutWalking(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	elsewhere := t.TempDir()
+	writeNotes(t, elsewhere, "ABC-110 Move config.md")
+	indexed := filepath.Join(elsewhere, "ABC-110 Move config.md")
+	notesIndex.replace([]vaultNote{{fullPath: indexed, relPath: "ABC-110 Move config.md"}})
+
+	got, err := handleFind(findRequest{Ref: "ABC-110"})
+
+	if err != nil || got.Path != indexed {
+		t.Fatalf("find = %#v, %v; want the indexed %s", got, err, indexed)
+	}
+}
+
+// A note moved or added since the last index must still be found, by a walk,
+// or agents would miss notes written on another PC.
+func TestFindWalksWhenIndexIsStale(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	writeNotes(t, root, "old/ABC-110 Move config.md")
+	if _, err := handleFind(findRequest{Ref: "ABC-110"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "old"), filepath.Join(root, "new")); err != nil {
+		t.Fatal(err)
+	}
+	writeNotes(t, root, "ABC-111 Added later.md")
+
+	moved, movedErr := handleFind(findRequest{Ref: "ABC-110"})
+	added, addedErr := handleFind(findRequest{Ref: "ABC-111"})
+
+	if movedErr != nil || moved.Path != filepath.Join(root, "new", "ABC-110 Move config.md") {
+		t.Fatalf("moved note = %#v, %v", moved, movedErr)
+	}
+	if addedErr != nil || added.Status != "found" {
+		t.Fatalf("added note = %#v, %v", added, addedErr)
+	}
+}

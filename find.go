@@ -1,10 +1,13 @@
 package main
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 )
 
@@ -30,7 +33,10 @@ type findResponse struct {
 //
 // Rules 2 and 3 skip .backup- notes. Workstation vaults are git repositories,
 // so the vault is checked with checkVaultMounted, which writes nothing, instead
-// of readyHealth.
+// of readyHealth. A find answers from the note index when the index finds one
+// note that still exists; otherwise it walks the vault. So a note added on
+// another PC is found by walking, but one that makes an indexed name ambiguous
+// is not seen until the next walk.
 func handleFind(req findRequest) (findResponse, error) {
 	ref := cleanFindRef(req.Ref)
 	if ref == "" {
@@ -39,9 +45,42 @@ func handleFind(req findRequest) (findResponse, error) {
 	if err := checkVaultMounted(); err != nil {
 		return findResponse{}, err
 	}
+	if resp, ok := findInIndex(ref); ok {
+		return resp, nil
+	}
+	notes, err := listVaultNotes()
+	if err != nil {
+		return findResponse{}, newNOBSError(NOBSErrUnexpected, "%s", err.Error())
+	}
+	notesIndex.replace(notes)
+	return matchNotes(ref, notes), nil
+}
+
+// Answers from the note index only when it finds one note whose file still
+// exists. A miss, an ambiguous name or a failed stat returns false, so the
+// caller walks the vault and a note added on another PC is still found.
+func findInIndex(ref string) (findResponse, bool) {
+	notes, ready := notesIndex.list()
+	if !ready {
+		return findResponse{}, false
+	}
+	resp := matchNotes(ref, notes)
+	if resp.Status != "found" {
+		return findResponse{}, false
+	}
+	info, err := os.Stat(resp.Path)
+	if err != nil || info.IsDir() {
+		return findResponse{}, false
+	}
+	return resp, true
+}
+
+// Applies the three rules handleFind lists to one list of notes.
+func matchNotes(ref string, notes []vaultNote) findResponse {
 	refTitle := titleKey(ref)
 	var exactMatches, prefixMatches, titleMatches []string
-	err := walkVaultNotes(func(fullPath, relPath string) error {
+	for _, note := range notes {
+		fullPath, relPath := note.fullPath, note.relPath
 		base := path.Base(relPath)
 		stem := strings.TrimSuffix(base, ".md")
 		switch {
@@ -55,23 +94,71 @@ func handleFind(req findRequest) (findResponse, error) {
 		case refTitle != "" && titleKey(stem) == refTitle:
 			titleMatches = append(titleMatches, fullPath)
 		}
-		return nil
-	})
-	if err != nil {
-		return findResponse{}, newNOBSError(NOBSErrUnexpected, "%s", err.Error())
 	}
 	for _, matches := range [][]string{exactMatches, prefixMatches, titleMatches} {
 		switch len(matches) {
 		case 0:
 			continue
 		case 1:
-			return findResponse{Status: "found", Path: matches[0]}, nil
+			return findResponse{Status: "found", Path: matches[0]}
 		default:
 			sort.Strings(matches)
-			return findResponse{Status: "ambiguous", Matches: matches}, nil
+			return findResponse{Status: "ambiguous", Matches: matches}
 		}
 	}
-	return findResponse{Status: "not_found"}, nil
+	return findResponse{Status: "not_found"}
+}
+
+type vaultNote struct {
+	fullPath string
+	relPath  string
+}
+
+func listVaultNotes() ([]vaultNote, error) {
+	var notes []vaultNote
+	err := walkVaultNotes(func(fullPath, relPath string) error {
+		notes = append(notes, vaultNote{fullPath: fullPath, relPath: relPath})
+		return nil
+	})
+	return notes, err
+}
+
+// Every note the last full walk saw. A walk of a network vault can take
+// seconds, so find reads this first and walks only when it cannot answer.
+var notesIndex noteIndex
+
+type noteIndex struct {
+	mu    sync.RWMutex
+	notes []vaultNote
+	ready bool
+}
+
+func (x *noteIndex) list() ([]vaultNote, bool) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	return x.notes, x.ready
+}
+
+func (x *noteIndex) replace(notes []vaultNote) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.notes, x.ready = notes, true
+}
+
+// Walks the vault now and then every interval, so most finds answer from the
+// index. It holds vaultMu for reading, as a find does, so no edit or sync-now
+// runs during a walk. A failed walk keeps the last index.
+func refreshNoteIndex(interval time.Duration) {
+	for {
+		vaultMu.RLock()
+		if checkVaultMounted() == nil {
+			if notes, err := listVaultNotes(); err == nil {
+				notesIndex.replace(notes)
+			}
+		}
+		vaultMu.RUnlock()
+		time.Sleep(interval)
+	}
 }
 
 func cleanFindRef(ref string) string {

@@ -18,6 +18,9 @@ import (
 // running or queued.
 var vaultMu sync.RWMutex
 
+// How often the broker walks the vault to refresh the note index find reads.
+const noteIndexInterval = 5 * time.Minute
+
 func brokerWriteTimeout() time.Duration {
 	return 3 * time.Minute
 }
@@ -30,6 +33,7 @@ func brokerListenAddress() string {
 }
 
 func runService() error {
+	go refreshNoteIndex(noteIndexInterval)
 	mux := newBrokerMux()
 	server := &http.Server{Addr: brokerListenAddress(), Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: brokerWriteTimeout(), IdleTimeout: brokerWriteTimeout()}
 	return server.ListenAndServe()
