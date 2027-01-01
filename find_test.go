@@ -343,7 +343,7 @@ func TestFindWalksWhenIndexIsStale(t *testing.T) {
 // The walk never returns a note reached through a symlink or one that became
 // a folder, so the index must not either, or an agent could edit a file
 // outside the vault.
-func TestFindRejectsIndexedNoteThatLeftVault(t *testing.T) {
+func TestFindRejectsIndexedNoteOutsideVault(t *testing.T) {
 	tests := []struct {
 		name   string
 		change func(t *testing.T, root, outside string)
