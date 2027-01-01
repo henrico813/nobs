@@ -281,6 +281,7 @@ func captureStdout(t *testing.T, run func() int) (int, string) {
 // A find must answer from the index when its note still exists, since walking
 // a network vault for every find made each one take seconds.
 func TestFindAnswersFromIndexWithoutWalking(t *testing.T) {
+	useEmptyIndex(t)
 	root := t.TempDir()
 	t.Setenv("OBSIDIAN_VAULT_DIR", root)
 	elsewhere := t.TempDir()
@@ -298,6 +299,7 @@ func TestFindAnswersFromIndexWithoutWalking(t *testing.T) {
 // A note moved or added since the last index must still be found, by a walk,
 // or agents would miss notes written on another PC.
 func TestFindWalksWhenIndexIsStale(t *testing.T) {
+	useEmptyIndex(t)
 	root := t.TempDir()
 	t.Setenv("OBSIDIAN_VAULT_DIR", root)
 	writeNotes(t, root, "old/ABC-110 Move config.md")
@@ -318,4 +320,36 @@ func TestFindWalksWhenIndexIsStale(t *testing.T) {
 	if addedErr != nil || added.Status != "found" {
 		t.Fatalf("added note = %#v, %v", added, addedErr)
 	}
+}
+
+// An exact note written through the broker must win over the prefix match the
+// index held, or find would keep returning the older, weaker match.
+func TestFindSeesNoteWrittenThroughBroker(t *testing.T) {
+	useEmptyIndex(t)
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	writeNotes(t, root, "ABC-110 Move config.md")
+	if _, err := handleFind(findRequest{Ref: "ABC-110"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/write", strings.NewReader(`{"path":"ABC-110.md","body":"# Exact"}`))
+	newBrokerMux().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("write status = %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	got, err := handleFind(findRequest{Ref: "ABC-110"})
+
+	if err != nil || got.Path != filepath.Join(root, "ABC-110.md") {
+		t.Fatalf("find = %#v, %v; want the exact note", got, err)
+	}
+}
+
+// Clears the broker's global note index now and after the test, so no test
+// reads notes another test indexed.
+func useEmptyIndex(t *testing.T) {
+	t.Helper()
+	notesIndex.forget()
+	t.Cleanup(notesIndex.forget)
 }

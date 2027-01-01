@@ -34,9 +34,10 @@ type findResponse struct {
 // Rules 2 and 3 skip .backup- notes. Workstation vaults are git repositories,
 // so the vault is checked with checkVaultMounted, which writes nothing, instead
 // of readyHealth. A find answers from the note index when the index finds one
-// note that still exists; otherwise it walks the vault. So a note added on
-// another PC is found by walking, but one that makes an indexed name ambiguous
-// is not seen until the next walk.
+// note that still exists; otherwise it walks the vault. Edits and sync-now
+// through this broker clear the index. A note added on another PC that ranks
+// above the indexed one, or makes its name ambiguous, is not seen until the
+// next walk.
 func handleFind(req findRequest) (findResponse, error) {
 	ref := cleanFindRef(req.Ref)
 	if ref == "" {
@@ -58,7 +59,7 @@ func handleFind(req findRequest) (findResponse, error) {
 
 // Answers from the note index only when it finds one note whose file still
 // exists. A miss, an ambiguous name or a failed stat returns false, so the
-// caller walks the vault and a note added on another PC is still found.
+// caller walks the vault and a note no other note matches is still found.
 func findInIndex(ref string) (findResponse, bool) {
 	notes, ready := notesIndex.list()
 	if !ready {
@@ -139,6 +140,14 @@ func (x *noteIndex) list() ([]vaultNote, bool) {
 	return x.notes, x.ready
 }
 
+// Makes the next find walk the vault.
+func (x *noteIndex) forget() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.notes, x.ready = nil, false
+}
+
+// Stores notes without copying them; matchNotes only reads them.
 func (x *noteIndex) replace(notes []vaultNote) {
 	x.mu.Lock()
 	defer x.mu.Unlock()

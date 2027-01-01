@@ -69,10 +69,13 @@ func withReadLock(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// Edits and sync-now can add a note that a find should now pick, so each one
+// makes the next find walk the vault instead of using the note index.
 func withWriteLock(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		vaultMu.Lock()
 		defer vaultMu.Unlock()
+		defer notesIndex.forget()
 		next(w, r)
 	}
 }
