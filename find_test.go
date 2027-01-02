@@ -277,3 +277,165 @@ func captureStdout(t *testing.T, run func() int) (int, string) {
 	w.Close()
 	return code, <-output
 }
+
+// A walk must fill the index and the next find must answer from it, since
+// walking a network vault for every find made each one take seconds.
+func TestFindAnswersFromIndexAfterWalk(t *testing.T) {
+	useEmptyIndex(t)
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	writeNotes(t, root, "ABC-110 Move config.md")
+	if _, err := handleFind(findRequest{Ref: "ABC-110"}); err != nil {
+		t.Fatal(err)
+	}
+	// A walk would now pick this exact note, so getting the old one shows the index answered.
+	writeNotes(t, root, "ABC-110.md")
+
+	got, err := handleFind(findRequest{Ref: "ABC-110"})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != filepath.Join(root, "ABC-110 Move config.md") {
+		t.Fatalf("find = %#v; want the indexed note", got)
+	}
+}
+
+// A note moved, added or left alone by a deleted twin since the last index must
+// still be found, or agents would miss notes changed on another PC.
+func TestFindWalksWhenIndexIsStale(t *testing.T) {
+	useEmptyIndex(t)
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	writeNotes(t, root, "old/ABC-110 Move config.md", "ABC-120 One.md", "ABC-120 Two.md")
+	for _, ref := range []string{"ABC-110", "ABC-120"} {
+		if _, err := handleFind(findRequest{Ref: ref}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(filepath.Join(root, "old"), filepath.Join(root, "new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "ABC-120 Two.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeNotes(t, root, "ABC-111 Added later.md")
+
+	tests := []struct {
+		ref  string
+		want string
+	}{
+		{ref: "ABC-110", want: filepath.Join(root, "new", "ABC-110 Move config.md")},
+		{ref: "ABC-111", want: filepath.Join(root, "ABC-111 Added later.md")},
+		{ref: "ABC-120", want: filepath.Join(root, "ABC-120 One.md")},
+	}
+	for _, tt := range tests {
+		got, err := handleFind(findRequest{Ref: tt.ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Path != tt.want {
+			t.Errorf("find %s = %#v; want %s", tt.ref, got, tt.want)
+		}
+	}
+}
+
+// The walk never returns a note reached through a symlink or one that became
+// a folder, so the index must not either, or an agent could edit a file
+// outside the vault.
+func TestFindRejectsIndexedNoteOutsideVault(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(t *testing.T, root, outside string)
+	}{
+		{
+			name: "note-became-link",
+			change: func(t *testing.T, root, outside string) {
+				note := filepath.Join(root, "sub", "ABC-300 Deep.md")
+				mustDo(t, os.Remove(note))
+				mustDo(t, os.Symlink(filepath.Join(outside, "ABC-300 Deep.md"), note))
+			},
+		},
+		{
+			name: "note-became-folder",
+			change: func(t *testing.T, root, outside string) {
+				note := filepath.Join(root, "sub", "ABC-300 Deep.md")
+				mustDo(t, os.Remove(note))
+				mustDo(t, os.Mkdir(note, 0o755))
+			},
+		},
+		{
+			name: "parent-became-link",
+			change: func(t *testing.T, root, outside string) {
+				mustDo(t, os.Rename(filepath.Join(root, "sub"), filepath.Join(outside, "sub")))
+				mustDo(t, os.Symlink(filepath.Join(outside, "sub"), filepath.Join(root, "sub")))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useEmptyIndex(t)
+			root := t.TempDir()
+			outside := t.TempDir()
+			t.Setenv("OBSIDIAN_VAULT_DIR", root)
+			writeNotes(t, root, "sub/ABC-300 Deep.md")
+			writeNotes(t, outside, "ABC-300 Deep.md")
+			if _, err := handleFind(findRequest{Ref: "ABC-300"}); err != nil {
+				t.Fatal(err)
+			}
+			tt.change(t, root, outside)
+
+			got, err := handleFind(findRequest{Ref: "ABC-300"})
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "not_found" {
+				t.Fatalf("find = %#v; want not_found", got)
+			}
+		})
+	}
+}
+
+// An exact note written through the broker must win over the prefix match the
+// index held, or find would keep returning the older, weaker match.
+func TestFindSeesNoteWrittenThroughBroker(t *testing.T) {
+	useEmptyIndex(t)
+	root := t.TempDir()
+	t.Setenv("OBSIDIAN_VAULT_DIR", root)
+	writeNotes(t, root, "ABC-110 Move config.md")
+	if _, err := handleFind(findRequest{Ref: "ABC-110"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/write", strings.NewReader(`{"path":"ABC-110.md","body":"# Exact"}`))
+	newBrokerMux().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("write status = %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	got, err := handleFind(findRequest{Ref: "ABC-110"})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != filepath.Join(root, "ABC-110.md") {
+		t.Fatalf("find = %#v; want the exact note", got)
+	}
+}
+
+// Clears the broker's global note index now and after the test, so no test
+// reads notes another test indexed.
+func useEmptyIndex(t *testing.T) {
+	t.Helper()
+	notesIndex.forget()
+	t.Cleanup(notesIndex.forget)
+}
+
+// Fails the test at once when a setup step returns an error.
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

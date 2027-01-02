@@ -18,6 +18,9 @@ import (
 // running or queued.
 var vaultMu sync.RWMutex
 
+// How often refreshNoteIndex walks the vault to refresh the note index.
+const noteIndexInterval = 5 * time.Minute
+
 func brokerWriteTimeout() time.Duration {
 	return 3 * time.Minute
 }
@@ -30,6 +33,7 @@ func brokerListenAddress() string {
 }
 
 func runService() error {
+	go refreshNoteIndex(noteIndexInterval)
 	mux := newBrokerMux()
 	server := &http.Server{Addr: brokerListenAddress(), Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: brokerWriteTimeout(), IdleTimeout: brokerWriteTimeout()}
 	return server.ListenAndServe()
@@ -65,10 +69,13 @@ func withReadLock(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// Edits and sync-now can add a note a find should pick, so each clears the
+// note index. The clear runs before the unlock, so no find reads the old index.
 func withWriteLock(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		vaultMu.Lock()
 		defer vaultMu.Unlock()
+		defer notesIndex.forget()
 		next(w, r)
 	}
 }
