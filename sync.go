@@ -67,9 +67,9 @@ func syncStatusContext(ctx context.Context) (syncStatusResponse, error) {
 	return newSyncStatusResponse(true, "ok", output), nil
 }
 
-// Blocks until ob has uploaded and downloaded vault changes. The status check
-// and the sync share one syncRequestTimeout deadline.
-func syncNow() (syncStatusResponse, error) {
+// Blocks until ob has uploaded and downloaded vault changes. The status check,
+// the note check, the sync and the record share one syncRequestTimeout deadline.
+func syncNow(allowEmpty []string) (syncStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), syncRequestTimeout)
 	defer cancel()
 	status, err := syncStatusContext(ctx)
@@ -82,9 +82,15 @@ func syncNow() (syncStatusResponse, error) {
 			"obsidian sync is not configured",
 		)
 	}
+	if err := checkNotesKeepText(ctx, allowEmpty); err != nil {
+		return syncStatusResponse{}, err
+	}
 	output, err := runOb(ctx, "sync", "--path", vaultDir())
 	if err != nil {
 		return syncStatusResponse{}, err
+	}
+	if err := saveNotesWithText(ctx); err != nil {
+		return syncStatusResponse{}, newNOBSError(NOBSErrUnexpected, "sync ran, but recording notes with text failed: %v", err)
 	}
 	return newSyncStatusResponse(true, "ok", output), nil
 }
@@ -104,7 +110,7 @@ func looksUnconfigured(message string) bool {
 
 // A whole sync-status or sync-now request, across all of its ob calls, must
 // finish within this time or ob is stopped.
-const syncRequestTimeout = 2 * time.Minute
+const syncRequestTimeout = 3 * time.Minute
 
 // A process that ob starts can keep ob's output open after ob exits or is
 // stopped. After this delay runOb stops waiting for the output and returns an

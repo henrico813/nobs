@@ -126,7 +126,15 @@ Agents that know a note's issue code, file name or title, but not its path, use 
 
 It tries three rules in order and stops at the first that matches: an exact file name or vault-relative path, with or without `.md`; a case-insensitive prefix that ends at a space, hyphen, or underscore, so `ABC-04` does not match `ABC-042`; then a title that ignores case, punctuation, and a leading issue code. The last two skip `.backup-` notes. All three skip hidden folders such as `.trash`, notes that are links, and files that are not `.md`.
 
-`find` and the other read commands (`search`, `rg`, `read`, `today` and `daily`) wait up to 150 seconds, because a running `sync-now` holds the vault for up to about 2 minutes. `find` writes nothing to the vault.
+`find` and the other read commands (`search`, `rg`, `read`, `today` and `daily`) wait up to 210 seconds, because a running `sync-now` holds the vault for up to about 3 minutes. `find` writes nothing to the vault.
+
+## Notes that lost their text
+
+`write`, `append` and `append-note` write a new file beside the note and rename it over the note, so a write that stalls or fails leaves the old text.
+
+`sync-now` refuses to sync while a note has lost its text, so the sync cannot copy it to other devices. A note has lost its text when it holds only zero bytes, as a disk trim leaves it, or when it is empty but had text at the last sync. The refusal gives the count and the first five paths. Restore those notes, then sync again. For a note emptied on purpose, pass its vault path: `nobs sync-now --allow-empty Inbox/old.md`. The flag can repeat.
+
+After each sync, `nobs` records which notes have text in `obsidian-headless/nobs-notes-with-text/` under the config folder, outside the vault. Without that record, as before the first sync, only notes of zero bytes are refused.
 
 ## License
 

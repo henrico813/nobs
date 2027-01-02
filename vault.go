@@ -232,20 +232,24 @@ func handleWrite(req noteWriteRequest, appendMode bool) (noteResponse, error) {
 			return noteResponse{}, newNOBSError(NOBSErrForbidden, "note path is not a regular vault file")
 		}
 	}
-	flag := os.O_CREATE | os.O_WRONLY
+	// Writing a new file and renaming it over the note keeps the old text when
+	// a write stalls or fails; an in-place write on a network share can leave
+	// the note empty.
+	body := req.Body
 	op := "write"
+	mode := fs.FileMode(0o644)
+	if info, err := os.Stat(fullPath); err == nil {
+		mode = info.Mode().Perm()
+	}
 	if appendMode {
-		flag |= os.O_APPEND
 		op = "append"
-	} else {
-		flag |= os.O_TRUNC
+		old, err := os.ReadFile(fullPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return noteResponse{}, newNOBSError(NOBSErrUnexpected, "%s", err.Error())
+		}
+		body = string(old) + req.Body
 	}
-	file, err := os.OpenFile(fullPath, flag, 0o644)
-	if err != nil {
-		return noteResponse{}, newNOBSError(NOBSErrUnexpected, "%s", err.Error())
-	}
-	defer file.Close()
-	if _, err := file.WriteString(req.Body); err != nil {
+	if err := atomicWriteFile(fullPath, []byte(body), mode); err != nil {
 		return noteResponse{}, newNOBSError(NOBSErrUnexpected, "%s", err.Error())
 	}
 	return noteResponse{Path: relPath, Operation: op, Bytes: len(req.Body)}, nil
